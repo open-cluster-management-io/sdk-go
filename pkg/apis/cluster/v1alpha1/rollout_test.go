@@ -1695,6 +1695,195 @@ func TestGetRolloutCluster_ProgressivePerGroup(t *testing.T) {
 				RecheckAfter:     func() *time.Duration { d := 30 * time.Second; return &d }(),
 			},
 		},
+		{
+			name: "test progressivePerGroup waits for a progressing member when another member timed out within the failure budget",
+			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingScheduledClusterGroups: map[clusterv1beta1sdk.GroupKey]sets.Set[string]{
+				{GroupName: "group1", GroupIndex: 0}: sets.New[string]("cluster1", "cluster2"),
+				{GroupName: "", GroupIndex: 1}:       sets.New[string]("cluster3"),
+			},
+			clusterRolloutStatusFunc: dummyWorkloadClusterRolloutStatusFunc,
+			expectRolloutStrategy: &clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingWorkloads: []dummyWorkload{
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster1",
+					State:              failed,
+					LastTransitionTime: &fakeTime_120s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster2",
+					State:              applying,
+					LastTransitionTime: &fakeTime_30s,
+				},
+			},
+			expectRolloutResult: RolloutResult{
+				// cluster2 is still progressing, so group 2 must wait even though cluster1 timed out
+				ClustersToRollout: []ClusterRolloutStatus{
+					{ClusterName: "cluster2", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0}, Status: Progressing, LastTransitionTime: &fakeTime_30s, RecheckTime: &fakeTime60s},
+				},
+				ClustersTimeOut: []ClusterRolloutStatus{
+					{ClusterName: "cluster1", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0}, Status: TimeOut, LastTransitionTime: &fakeTime_120s, RecheckTime: &fakeTime_30s},
+				},
+				RecheckAfter: func() *time.Duration { d := 60 * time.Second; return &d }(),
+			},
+		},
+		{
+			name: "test progressivePerGroup moves to the next group once the members that did not time out are done",
+			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingScheduledClusterGroups: map[clusterv1beta1sdk.GroupKey]sets.Set[string]{
+				{GroupName: "group1", GroupIndex: 0}: sets.New[string]("cluster1", "cluster2"),
+				{GroupName: "", GroupIndex: 1}:       sets.New[string]("cluster3"),
+			},
+			clusterRolloutStatusFunc: dummyWorkloadClusterRolloutStatusFunc,
+			expectRolloutStrategy: &clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingWorkloads: []dummyWorkload{
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster1",
+					State:              failed,
+					LastTransitionTime: &fakeTime_120s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster2",
+					State:              done,
+					LastTransitionTime: &fakeTime_60s,
+				},
+			},
+			expectRolloutResult: RolloutResult{
+				ClustersToRollout: []ClusterRolloutStatus{
+					{ClusterName: "cluster3", GroupKey: clusterv1beta1sdk.GroupKey{GroupIndex: 1}, Status: ToApply},
+				},
+				ClustersTimeOut: []ClusterRolloutStatus{
+					{ClusterName: "cluster1", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0}, Status: TimeOut, LastTransitionTime: &fakeTime_120s, RecheckTime: &fakeTime_30s},
+				},
+			},
+		},
+		{
+			name: "test progressivePerGroup does not stop at a finished group because a later group is still progressing, and holds the group after it",
+			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s"},
+				},
+			},
+			existingScheduledClusterGroups: map[clusterv1beta1sdk.GroupKey]sets.Set[string]{
+				{GroupName: "group1", GroupIndex: 0}: sets.New[string]("cluster1"),
+				{GroupName: "group2", GroupIndex: 1}: sets.New[string]("cluster2", "cluster3"),
+				{GroupName: "group3", GroupIndex: 2}: sets.New[string]("cluster4"),
+			},
+			clusterRolloutStatusFunc: dummyWorkloadClusterRolloutStatusFunc,
+			expectRolloutStrategy: &clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s"},
+				},
+			},
+			existingWorkloads: []dummyWorkload{
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster1",
+					State:              done,
+					LastTransitionTime: &fakeTime_60s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1},
+					ClusterName:        "cluster2",
+					State:              applying,
+					LastTransitionTime: &fakeTime_30s,
+				},
+			},
+			expectRolloutResult: RolloutResult{
+				// group1 is done, so group2 is evaluated and its new member cluster3 is picked up.
+				// group2 is still active, so group3's cluster4 is not returned.
+				ClustersToRollout: []ClusterRolloutStatus{
+					{ClusterName: "cluster2", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1}, Status: Progressing, LastTransitionTime: &fakeTime_30s, RecheckTime: &fakeTime60s},
+					{ClusterName: "cluster3", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1}, Status: ToApply},
+				},
+				RecheckAfter: func() *time.Duration { d := 60 * time.Second; return &d }(),
+			},
+		},
+		{
+			name: "test progressivePerGroup reports a failure breach in an active group that follows a finished group",
+			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingScheduledClusterGroups: map[clusterv1beta1sdk.GroupKey]sets.Set[string]{
+				{GroupName: "group1", GroupIndex: 0}: sets.New[string]("cluster1"),
+				{GroupName: "group2", GroupIndex: 1}: sets.New[string]("cluster2", "cluster3", "cluster4"),
+			},
+			clusterRolloutStatusFunc: dummyWorkloadClusterRolloutStatusFunc,
+			expectRolloutStrategy: &clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.ProgressivePerGroup,
+				ProgressivePerGroup: &clusterv1alpha1.RolloutProgressivePerGroup{
+					RolloutConfig: clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s", MaxFailures: intstr.FromInt(1)},
+				},
+			},
+			existingWorkloads: []dummyWorkload{
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster1",
+					State:              done,
+					LastTransitionTime: &fakeTime_60s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1},
+					ClusterName:        "cluster2",
+					State:              failed,
+					LastTransitionTime: &fakeTime_120s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1},
+					ClusterName:        "cluster3",
+					State:              failed,
+					LastTransitionTime: &fakeTime_120s,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1},
+					ClusterName:        "cluster4",
+					State:              applying,
+					LastTransitionTime: &fakeTime_30s,
+				},
+			},
+			expectRolloutResult: RolloutResult{
+				// group1 is done; group2 has two timed-out members against a budget of one, while
+				// cluster4 is still progressing, so the breach is reported from group2.
+				ClustersToRollout: []ClusterRolloutStatus{
+					{ClusterName: "cluster4", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1}, Status: Progressing, LastTransitionTime: &fakeTime_30s, RecheckTime: &fakeTime60s},
+				},
+				ClustersTimeOut: []ClusterRolloutStatus{
+					{ClusterName: "cluster2", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1}, Status: TimeOut, LastTransitionTime: &fakeTime_120s, RecheckTime: &fakeTime_30s},
+					{ClusterName: "cluster3", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group2", GroupIndex: 1}, Status: TimeOut, LastTransitionTime: &fakeTime_120s, RecheckTime: &fakeTime_30s},
+				},
+				MaxFailureBreach: true,
+				RecheckAfter:     func() *time.Duration { d := 60 * time.Second; return &d }(),
+			},
+		},
 	}
 
 	// Set the fake time for testing
