@@ -245,15 +245,41 @@ func TestApplyTLSFlags(t *testing.T) {
 		name                string
 		minVersion          string
 		cipherSuites        string
+		groups              string
 		expectErr           bool
 		errorContains       string
 		expectedMinVer      uint16
 		expectedCipherCount int
+		expectedCurveCount  int
 	}{
 		{
 			name:           "valid min version override",
 			minVersion:     "VersionTLS13",
 			expectedMinVer: tls.VersionTLS13,
+		},
+		{
+			name:               "valid groups override",
+			groups:             "x25519,secp256r1",
+			expectedMinVer:     tls.VersionTLS12,
+			expectedCurveCount: 2,
+		},
+		{
+			name:               "groups with an unsupported name are skipped, not an error",
+			groups:             "x25519,FutureGroup",
+			expectedMinVer:     tls.VersionTLS12,
+			expectedCurveCount: 1,
+		},
+		{
+			name:          "groups yielding no groups is an error",
+			groups:        "FutureGroup1,FutureGroup2",
+			expectErr:     true,
+			errorContains: "no supported groups",
+		},
+		{
+			name:               "numeric code points in groups",
+			groups:             "0x001d,23",
+			expectedMinVer:     tls.VersionTLS12,
+			expectedCurveCount: 2,
 		},
 		{
 			name:           "valid TLSv format",
@@ -304,7 +330,7 @@ func TestApplyTLSFlags(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := NewGRPCServerOptions()
 
-			err := opts.ApplyTLSFlags(tt.minVersion, tt.cipherSuites)
+			err := opts.ApplyTLSFlags(tt.minVersion, tt.cipherSuites, tt.groups)
 
 			if tt.expectErr {
 				if err == nil {
@@ -328,6 +354,15 @@ func TestApplyTLSFlags(t *testing.T) {
 				if len(opts.cipherSuiteIDs) != tt.expectedCipherCount {
 					t.Errorf("expected %d parsed cipher IDs, got %d", tt.expectedCipherCount, len(opts.cipherSuiteIDs))
 				}
+			}
+
+			if tt.expectedCurveCount > 0 {
+				if len(opts.curveIDs) != tt.expectedCurveCount {
+					t.Errorf("expected %d parsed curve IDs, got %d", tt.expectedCurveCount, len(opts.curveIDs))
+				}
+			}
+			if tt.expectedCurveCount == 0 && tt.groups == "" && len(opts.curveIDs) > 0 {
+				t.Errorf("expected no parsed curve IDs, got %d", len(opts.curveIDs))
 			}
 		})
 	}
@@ -366,4 +401,28 @@ func findSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// TestParseGroupIDsRevalidationClearsCurveIDs pins that Validate() fully
+// re-derives the parsed state: clearing Groups on an options object that was
+// previously validated with groups restores the default (empty) curve
+// selection instead of serving the stale restriction.
+func TestParseGroupIDsRevalidationClearsCurveIDs(t *testing.T) {
+	opts := NewGRPCServerOptions()
+
+	opts.Groups = "x25519,secp256r1"
+	if err := opts.Validate(); err != nil {
+		t.Fatalf("unexpected error on first validation: %v", err)
+	}
+	if len(opts.curveIDs) != 2 {
+		t.Fatalf("expected 2 parsed curve IDs, got %d", len(opts.curveIDs))
+	}
+
+	opts.Groups = ""
+	if err := opts.Validate(); err != nil {
+		t.Fatalf("unexpected error on re-validation: %v", err)
+	}
+	if len(opts.curveIDs) != 0 {
+		t.Errorf("expected curve IDs to be cleared on re-validation, got %d", len(opts.curveIDs))
+	}
 }
