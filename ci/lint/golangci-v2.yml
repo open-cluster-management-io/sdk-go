@@ -8,6 +8,7 @@ version: "2"
 run:
   timeout: 5m
   modules-download-mode: readonly
+  relative-path-mode: gitroot
 
 # Disable issue count limits to prevent non-deterministic results.
 # By default, golangci-lint limits issues per linter (50) and same-text issues (3),
