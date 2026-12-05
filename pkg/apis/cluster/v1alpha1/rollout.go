@@ -392,7 +392,6 @@ func progressivePerGroup(
 		}
 	}
 
-	totalFailureCount := 0
 	failureBreach := false
 	clusterGroupKeys := clusterGroupsMap.GetOrderedGroupKeys()
 	for _, key := range clusterGroupKeys {
@@ -424,11 +423,9 @@ func progressivePerGroup(
 				rolloutClusters = append(rolloutClusters, status)
 			}
 
-			totalFailureCount += groupFailureCount
-
 			// As it is perGroup, return if there are clusters to rollOut that aren't
 			// Failed/Timeout, or there was a breach of the MaxFailure configuration
-			if len(rolloutClusters)-totalFailureCount > 0 || failureBreach {
+			if hasActiveClusters(rolloutClusters) || failureBreach {
 				return RolloutResult{
 					ClustersToRollout: rolloutClusters,
 					ClustersTimeOut:   timeoutClusters,
@@ -605,6 +602,18 @@ func decisionGroupsToGroupKeys(decisionsGroup []clusterv1alpha1.MandatoryDecisio
 		result = append(result, gk)
 	}
 	return result
+}
+
+// hasActiveClusters reports whether any cluster still needs to be applied or is progressing or
+// soaking. Failed clusters within the timeout are in the list but are not active. Timed-out
+// clusters are not in the list at all, so they are not counted either way.
+func hasActiveClusters(rolloutClusters []ClusterRolloutStatus) bool {
+	for _, c := range rolloutClusters {
+		if c.Status != Failed {
+			return true
+		}
+	}
+	return false
 }
 
 func minRecheckAfter(rolloutClusters []ClusterRolloutStatus) *time.Duration {
