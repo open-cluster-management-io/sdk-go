@@ -105,6 +105,14 @@ func DeclareEnumIdent(name string, enumType protoreflect.EnumType) DeclarationOp
 	}
 }
 
+// DeclareMessageIdent is a DeclarationOption that declares a single ident of a protobuf message type.
+// The ident supports presence checks with the has operator and the wildcard, for example `field:*`.
+func DeclareMessageIdent(name string, messageType protoreflect.MessageType) DeclarationOption {
+	return func(declarations *Declarations) error {
+		return declarations.declareMessageIdent(name, messageType)
+	}
+}
+
 // NewDeclarations creates a new set of Declarations for filter expression type-checking.
 func NewDeclarations(opts ...DeclarationOption) (*Declarations, error) {
 	d := &Declarations{
@@ -136,7 +144,8 @@ func (d *Declarations) LookupEnumIdent(name string) (protoreflect.EnumType, bool
 }
 
 func (d *Declarations) declareIdent(name string, t *expr.Type) error {
-	if _, ok := d.idents[name]; ok {
+	newIdent := NewIdentDeclaration(name, t)
+	if ident, ok := d.idents[name]; ok && !proto.Equal(newIdent, ident) {
 		return fmt.Errorf("redeclaration of %s", name)
 	}
 	d.idents[name] = NewIdentDeclaration(name, t)
@@ -185,6 +194,22 @@ func (d *Declarations) declareEnumIdent(name string, enumType protoreflect.EnumT
 	return nil
 }
 
+func (d *Declarations) declareMessageIdent(name string, messageType protoreflect.MessageType) error {
+	messageIdentType := TypeMessage(messageType)
+	if err := d.declareIdent(name, messageIdentType); err != nil {
+		return err
+	}
+	return d.declareFunction(
+		FunctionHas,
+		NewFunctionOverload(
+			FunctionOverloadHasMessagePrefix+messageIdentType.GetMessageType(),
+			TypeBool,
+			messageIdentType,
+			TypeString,
+		),
+	)
+}
+
 func (d *Declarations) declareFunction(name string, overloads ...*expr.Decl_FunctionDecl_Overload) error {
 	decl, ok := d.functions[name]
 	if !ok {
@@ -218,5 +243,42 @@ func (d *Declarations) declare(decl *expr.Decl) error {
 		return d.declareIdent(decl.GetName(), decl.GetIdent().GetType())
 	default:
 		return fmt.Errorf("unsupported declaration kind")
+	}
+}
+
+// clone returns a shallow copy of the declarations.
+func (d *Declarations) clone() *Declarations {
+	cloned := &Declarations{
+		idents:    make(map[string]*expr.Decl, len(d.idents)),
+		functions: make(map[string]*expr.Decl, len(d.functions)),
+		enums:     make(map[string]protoreflect.EnumType, len(d.enums)),
+	}
+	for k, v := range d.idents {
+		cloned.idents[k] = v
+	}
+	for k, v := range d.functions {
+		cloned.functions[k] = v
+	}
+	for k, v := range d.enums {
+		cloned.enums[k] = v
+	}
+	return cloned
+}
+
+// merge merges the given declarations into the current declarations.
+// Given declarations take precedence over current declarations in case
+// of conflicts (such as same identifier name but different type or same function name but different definition).
+func (d *Declarations) merge(decl *Declarations) {
+	if decl == nil {
+		return
+	}
+	for name, ident := range decl.idents {
+		d.idents[name] = ident
+	}
+	for name, function := range decl.functions {
+		d.functions[name] = function
+	}
+	for name, enum := range decl.enums {
+		d.enums[name] = enum
 	}
 }

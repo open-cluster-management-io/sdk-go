@@ -2,6 +2,7 @@ package filtering
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
@@ -183,6 +184,9 @@ func (c *Checker) checkCallExprBuiltinFunctionOverloads(
 	functionOverload *expr.Decl_FunctionDecl_Overload,
 ) error {
 	callExpr := e.GetCallExpr()
+	if strings.HasPrefix(functionOverload.GetOverloadId(), FunctionOverloadHasMessagePrefix) {
+		return c.checkHasWildcard(callExpr, "message")
+	}
 	switch functionOverload.GetOverloadId() {
 	case FunctionOverloadTimestampString:
 		if constExpr := callExpr.GetArgs()[0].GetConstExpr(); constExpr != nil {
@@ -206,6 +210,22 @@ func (c *Checker) checkCallExprBuiltinFunctionOverloads(
 			if _, err := time.Parse(time.RFC3339, constExpr.GetStringValue()); err != nil {
 				return c.errorf(callExpr.GetArgs()[0], "invalid timestamp. Should be in RFC3339 format")
 			}
+		}
+	case FunctionOverloadHasTimestamp:
+		return c.checkHasWildcard(callExpr, "timestamp")
+	}
+	return nil
+}
+
+// checkHasWildcard checks that a has operator call is a presence check, i.e. that its argument is the wildcard "*".
+func (c *Checker) checkHasWildcard(callExpr *expr.Expr_Call, fieldKind string) error {
+	if constExpr := callExpr.GetArgs()[1].GetConstExpr(); constExpr != nil {
+		if constExpr.GetStringValue() != "*" {
+			return c.errorf(
+				callExpr.GetArgs()[1],
+				"the has operator on %s fields only supports the wildcard \"*\" for presence checks",
+				fieldKind,
+			)
 		}
 	}
 	return nil
