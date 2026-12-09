@@ -356,6 +356,39 @@ func TestSARAuthorizeRequest(t *testing.T) {
 	}
 }
 
+func TestSARAuthorizeRequestReturnsNoOpinionForNonPublishRequest(t *testing.T) {
+	auth := NewSARAuthorizer(fake.NewSimpleClientset())
+	ctx := context.Background()
+
+	decision, authorizedCtx, err := auth.AuthorizeRequest(ctx, &pbv1.SubscriptionRequest{})
+	if err != nil {
+		t.Fatalf("AuthorizeRequest() error = %v", err)
+	}
+	if decision != authz.DecisionNoOpinion {
+		t.Fatalf("AuthorizeRequest() decision = %v, want DecisionNoOpinion", decision)
+	}
+	if authorizedCtx != ctx {
+		t.Fatal("AuthorizeRequest() did not return the original context")
+	}
+}
+
+func TestSARAuthorizeRequestDeniesTypedNilPublishRequest(t *testing.T) {
+	auth := NewSARAuthorizer(fake.NewSimpleClientset())
+	ctx := context.Background()
+	var req *pbv1.PublishRequest
+
+	decision, authorizedCtx, err := auth.AuthorizeRequest(ctx, req)
+	if decision != authz.DecisionDeny {
+		t.Fatalf("AuthorizeRequest() decision = %v, want DecisionDeny", decision)
+	}
+	if err == nil {
+		t.Fatal("AuthorizeRequest() error = nil, want an error")
+	}
+	if authorizedCtx == nil {
+		t.Fatal("AuthorizeRequest() returned a nil context")
+	}
+}
+
 type fakeSubscribeStream struct {
 	grpc.ServerStream
 	req *pbv1.SubscriptionRequest
