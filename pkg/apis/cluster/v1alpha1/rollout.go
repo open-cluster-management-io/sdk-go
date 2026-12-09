@@ -281,8 +281,15 @@ func progressivePerCluster(
 	failureCount := 0
 	failureBreach := false
 
-	// Sort existing cluster status for consistency in case ToApply was determined by the workload applier
+	// Sort existing cluster status for consistency in case ToApply was determined by the workload applier.
+	// Clusters that already had workload applied come first, so they are counted against the rollout
+	// size before any ToApply cluster takes a slot.
 	sort.Slice(existingClusterStatus, func(i, j int) bool {
+		iToApply := existingClusterStatus[i].Status == ToApply
+		jToApply := existingClusterStatus[j].Status == ToApply
+		if iToApply != jToApply {
+			return !iToApply
+		}
 		return existingClusterStatus[i].ClusterName < existingClusterStatus[j].ClusterName
 	})
 
