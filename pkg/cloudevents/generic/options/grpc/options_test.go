@@ -364,6 +364,8 @@ func TestGRPCDialerHandshakeSucceedsAfterClientCertRotationBeforePeriodicTick(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	creds := options.Dialer.TransportCredentials.(*dynamicTLSCredentials)
+	defer creds.provider.Close()
 	defer options.Dialer.Close()
 
 	// Rotate client cert on disk and wait past the 1s Snapshot lazy-refresh throttle,
@@ -770,6 +772,8 @@ func TestGRPCDialerDialNewSucceedsDuringTransientEmptyCAFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	creds := options.Dialer.TransportCredentials.(*dynamicTLSCredentials)
+	defer creds.provider.Close()
 	defer options.Dialer.Close()
 
 	// Truncate caFile to 0 bytes and wait past the 1s Snapshot lazy-refresh throttle so
