@@ -501,6 +501,47 @@ func TestGetRolloutCluster_Progressive(t *testing.T) {
 			},
 		},
 		{
+			// A ToApply cluster sorting before a Progressing one must not take the only slot.
+			name: "test progressive rollout with MaxConcurrency 1, existing ToApply cluster before a Progressing cluster",
+			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.Progressive,
+				Progressive: &clusterv1alpha1.RolloutProgressive{
+					RolloutConfig:  clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s"},
+					MaxConcurrency: intstr.FromInt32(1),
+				},
+			},
+			existingScheduledClusterGroups: map[clusterv1beta1sdk.GroupKey]sets.Set[string]{
+				{GroupName: "group1", GroupIndex: 0}: sets.New[string]("cluster1", "cluster2"),
+			},
+			clusterRolloutStatusFunc: dummyWorkloadClusterRolloutStatusFunc,
+			expectRolloutStrategy: &clusterv1alpha1.RolloutStrategy{
+				Type: clusterv1alpha1.Progressive,
+				Progressive: &clusterv1alpha1.RolloutProgressive{
+					RolloutConfig:  clusterv1alpha1.RolloutConfig{ProgressDeadline: "90s"},
+					MaxConcurrency: intstr.FromInt32(1),
+				},
+			},
+			existingWorkloads: []dummyWorkload{
+				{
+					ClusterGroup: clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:  "cluster1",
+					State:        waiting,
+				},
+				{
+					ClusterGroup:       clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0},
+					ClusterName:        "cluster2",
+					State:              applying,
+					LastTransitionTime: &fakeTime_60s,
+				},
+			},
+			expectRolloutResult: RolloutResult{
+				ClustersToRollout: []ClusterRolloutStatus{
+					{ClusterName: "cluster2", GroupKey: clusterv1beta1sdk.GroupKey{GroupName: "group1", GroupIndex: 0}, Status: Progressing, LastTransitionTime: &fakeTime_60s, RecheckTime: &fakeTime30s},
+				},
+				RecheckAfter: &recheck30Duration,
+			},
+		},
+		{
 			name: "test progressive rollout with timeout 90s, 100% maxFailures, minSuccessTime 60s",
 			rolloutStrategy: clusterv1alpha1.RolloutStrategy{
 				Type: clusterv1alpha1.Progressive,
