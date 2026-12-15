@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/spf13/pflag"
 )
 
 func TestLoadGRPCServerOptions(t *testing.T) {
@@ -28,6 +29,7 @@ func TestLoadGRPCServerOptions(t *testing.T) {
 tls_cert_file: /test/tls.crt
 tls_key_file: /test/tls.key
 client_ca_file: /test/ca.crt
+server_ca_bundle_file: /test/server-ca-bundle.crt
 server_bind_port: "9999"
 max_concurrent_streams: 100
 max_receive_message_size: 2048
@@ -56,6 +58,7 @@ cert_watch_interval: 60s
 				TLSCertFile:             "/test/tls.crt",
 				TLSKeyFile:              "/test/tls.key",
 				ClientCAFile:            "/test/ca.crt",
+				ServerCABundleFile:      "/test/server-ca-bundle.crt",
 				TLSMinVersion:           "VersionTLS12",
 				TLSMaxVersion:           "VersionTLS13",
 				ServerBindPort:          "9999",
@@ -184,6 +187,27 @@ connection_timeout: 90s
 				}
 			}
 		})
+	}
+}
+
+func TestGRPCServerOptions_ServerCABundleFileDefaultsEmpty(t *testing.T) {
+	if got := NewGRPCServerOptions().ServerCABundleFile; got != "" {
+		t.Fatalf("default ServerCABundleFile = %q, want empty", got)
+	}
+}
+
+func TestGRPCServerOptions_ServerCABundleFileFlag(t *testing.T) {
+	opts := NewGRPCServerOptions()
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	opts.AddFlags(flags)
+
+	if err := flags.Parse([]string{
+		"--grpc-server-ca-bundle-file=/test/server-ca-bundle.crt",
+	}); err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if opts.ServerCABundleFile != "/test/server-ca-bundle.crt" {
+		t.Fatalf("ServerCABundleFile = %q, want the flag value", opts.ServerCABundleFile)
 	}
 }
 

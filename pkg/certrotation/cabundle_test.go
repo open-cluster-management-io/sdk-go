@@ -69,7 +69,7 @@ func TestManageCABundleConfigMap(t *testing.T) {
 					"ca-bundle.crt": string(caBytes),
 				}
 			}
-			caCerts, err := manageCABundleConfigMap(configmap, c.signerCert)
+			caCerts, err := manageCABundleConfigMapCerts(configmap, c.signerCert)
 			switch {
 			case err != nil:
 				if !c.expectErr {
