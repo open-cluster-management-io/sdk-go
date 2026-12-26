@@ -23,6 +23,7 @@ import (
 	clustercodec "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/cluster"
 	csrcodec "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/csr"
 	leasecodec "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/lease"
+	agentcodec "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/work/agent/codec"
 	workpayload "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/work/payload"
 	workcodec "open-cluster-management.io/sdk-go/pkg/cloudevents/clients/work/source/codec"
 	grpcoptions "open-cluster-management.io/sdk-go/pkg/cloudevents/generic/options/grpc"
@@ -409,6 +410,50 @@ func TestBrokerResync_Work(t *testing.T) {
 		receivedEvents = make(map[string]*cloudevents.Event)
 		mu.Unlock()
 		svc.clear()
+	})
+
+	t.Run("work: deleted on source, agent can decode the deletion", func(t *testing.T) {
+		drainChannel(receivedCh)
+
+		// Source has no resources, but agent claims to have one
+		payload := map[string]any{
+			"resourceVersions": []map[string]any{
+				{"resourceID": "work-deleted", "resourceVersion": 100},
+			},
+		}
+		evt := cetypes.NewEventBuilder("test-agent", cetypes.CloudEventsType{
+			CloudEventsDataType: workpayload.ManifestBundleEventDataType,
+			SubResource:         cetypes.SubResourceSpec,
+			Action:              cetypes.ResyncRequestAction,
+		}).WithClusterName(clusterName).NewEvent()
+		if err := evt.SetData(cloudevents.ApplicationJSON, payload); err != nil {
+			t.Fatal(err)
+		}
+
+		if result := agentOptions.CloudEventsTransport.Send(ctx, evt); result != nil {
+			t.Fatalf("failed to send resync request: %v", result)
+		}
+
+		waitForEvents(t, receivedCh, 1, 5*time.Second)
+
+		mu.Lock()
+		event, exists := receivedEvents["work-deleted"]
+		mu.Unlock()
+
+		if !exists {
+			t.Fatal("expected to receive deletion event for work-deleted")
+		}
+
+		work, err := agentcodec.NewManifestBundleCodec().Decode(event)
+		if err != nil {
+			t.Fatalf("failed to decode deletion event: %v", err)
+		}
+		if work.DeletionTimestamp == nil {
+			t.Error("expected deletion timestamp on decoded work")
+		}
+		if work.Generation != 100 {
+			t.Errorf("expected generation 100, got %d", work.Generation)
+		}
 	})
 }
 
