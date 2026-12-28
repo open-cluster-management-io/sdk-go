@@ -217,6 +217,11 @@ func (s *AgentInformerWatcherStore) HandleReceivedResource(ctx context.Context, 
 	}
 
 	lastWork := s.getWork(existingWorks, work)
+	// A deletion that carries no work metadata, like the broker's resync delete event, is decoded
+	// with the UID as the work name. It is for the cached work with that UID, not a rename.
+	if lastWork == nil && !work.DeletionTimestamp.IsZero() && work.Name == string(work.UID) {
+		lastWork = existingWorks[0]
+	}
 	if lastWork == nil {
 		// For compatibility, if a work is found by UID but not by namespace/name,
 		// it means the work's name has changed — replace the existing work with the new one.

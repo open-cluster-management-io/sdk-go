@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -116,5 +117,34 @@ func TestAgentInformerWatcherStore_Delete_RemovesMatchingUID(t *testing.T) {
 	}
 	if readded.ResourceVersion != "1" {
 		t.Errorf("expected resource version 1 after delete and re-add, got %s", readded.ResourceVersion)
+	}
+}
+
+// A deletion without work metadata is named after the UID and must mark the cached work as deleting.
+func TestAgentInformerWatcherStore_HandleReceivedResource_DeletionWithoutName(t *testing.T) {
+	ctx := context.Background()
+	s := NewAgentInformerWatcherStore()
+	defer drainEvents(t, s)()
+
+	if err := s.Add(newTestWork("test-uid")); err != nil {
+		t.Fatalf("unexpected error adding work: %v", err)
+	}
+
+	deletion := newTestWork("test-uid")
+	deletion.Name = "test-uid"
+	deletion.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	if err := s.HandleReceivedResource(ctx, deletion); err != nil {
+		t.Fatalf("unexpected error handling deletion: %v", err)
+	}
+
+	works, err := s.ListAll(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error listing works: %v", err)
+	}
+	if len(works) != 1 || works[0].Name != "test-work" {
+		t.Fatalf("expected only test-work in the store, got %v", works)
+	}
+	if works[0].DeletionTimestamp.IsZero() {
+		t.Errorf("expected test-work to be deleting")
 	}
 }
