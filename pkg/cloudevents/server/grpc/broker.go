@@ -393,10 +393,11 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 			continue
 		}
 
-		// for deletion, we don't care about the resourceVersion.
+		// echo back the resourceVersion sent by the agent, the agent needs it to decode the event.
 		// TODO support to set the source from broker options
 		evt := types.NewEventBuilder("source", respEventType).
 			WithResourceID(rv.ResourceID).
+			WithResourceVersion(rv.ResourceVersion).
 			WithClusterName(clusterName).
 			WithDeletionTimestamp(time.Now()).
 			NewEvent()
