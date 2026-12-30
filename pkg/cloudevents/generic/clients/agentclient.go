@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
@@ -29,6 +30,13 @@ type CloudEventAgentClient[T generic.ResourceObject] struct {
 	statusHashGetter generic.StatusHashGetter[T]
 	agentID          string
 	clusterName      string
+	reconcileMu      sync.Mutex
+	pendingResyncID  string
+	replayFailed     bool
+	reconcileStore   interface {
+		HasReconciled() bool
+		SetReconciled(bool)
+	}
 }
 
 // NewCloudEventAgentClient returns an instance for CloudEventAgentClient. The following arguments are required to
@@ -50,14 +58,22 @@ func NewCloudEventAgentClient[T generic.ResourceObject](
 		return nil, err
 	}
 
-	return &CloudEventAgentClient[T]{
+	client := &CloudEventAgentClient[T]{
 		baseClient:       baseClient,
 		lister:           lister,
 		codec:            codec,
 		statusHashGetter: statusHashGetter,
 		agentID:          agentOptions.AgentID,
 		clusterName:      agentOptions.ClusterName,
-	}, nil
+	}
+	if tracker, ok := lister.(interface {
+		HasReconciled() bool
+		SetReconciled(bool)
+	}); ok {
+		client.reconcileStore = tracker
+		tracker.SetReconciled(false)
+	}
+	return client, nil
 }
 
 // SubscribedChan returns a chan which indicates the agent client is subscribed.
@@ -102,7 +118,23 @@ func (c *CloudEventAgentClient[T]) Resync(ctx context.Context, source string) er
 		return fmt.Errorf("failed to set data to cloud event: %v", err)
 	}
 
+	trackResync := false
+	if source == types.SourceAll {
+		if capability, ok := c.transport.(interface{ ResyncCompleteSupported() bool }); ok && capability.ResyncCompleteSupported() {
+			trackResync = true
+			c.reconcileMu.Lock()
+			c.pendingResyncID = evt.ID()
+			c.replayFailed = false
+			if c.reconcileStore != nil {
+				c.reconcileStore.SetReconciled(false)
+			}
+			c.reconcileMu.Unlock()
+		}
+	}
 	if err := c.publish(ctx, evt); err != nil {
+		if trackResync {
+			c.resetReconcile()
+		}
 		return err
 	}
 
@@ -136,9 +168,20 @@ func (c *CloudEventAgentClient[T]) Publish(ctx context.Context, eventType types.
 // For status resync request, agent publish the current resources status back as response.
 // For resource spec request, agent receives resource spec and handles the spec with resource handlers.
 func (c *CloudEventAgentClient[T]) Subscribe(ctx context.Context, handlers ...generic.ResourceHandler[T]) {
+	c.addDisconnectCallback(c.resetReconcile)
 	c.subscribe(ctx, func(ctx context.Context, evt cloudevents.Event) {
 		c.receive(ctx, evt, handlers...)
-	})
+	}, c.resetReconcile)
+}
+
+func (c *CloudEventAgentClient[T]) resetReconcile() {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+	c.pendingResyncID = ""
+	c.replayFailed = false
+	if c.reconcileStore != nil {
+		c.reconcileStore.SetReconciled(false)
+	}
 }
 
 func (c *CloudEventAgentClient[T]) receive(ctx context.Context, evt cloudevents.Event, handlers ...generic.ResourceHandler[T]) {
@@ -147,6 +190,14 @@ func (c *CloudEventAgentClient[T]) receive(ctx context.Context, evt cloudevents.
 	eventType, err := types.ParseCloudEventsType(evt.Type())
 	if err != nil {
 		logger.Error(err, "failed to parse cloud event type", "eventType", evt.Type())
+		c.markReplayFailed()
+		return
+	}
+	if eventType.Action == types.ResyncCompleteAction {
+		requestID, err := cloudeventstypes.ToString(evt.Extensions()[types.ExtensionResyncRequestID])
+		if err == nil {
+			c.completeResync(requestID)
+		}
 		return
 	}
 	logger = logger.WithValues("eventType", evt.Type())
@@ -193,11 +244,13 @@ func (c *CloudEventAgentClient[T]) receive(ctx context.Context, evt cloudevents.
 	obj, err := c.codec.Decode(&evt)
 	if err != nil {
 		logger.Error(err, "failed to decode spec")
+		c.markReplayFailed()
 		return
 	}
 
 	for _, handler := range handlers {
 		if err := handler(ctx, obj); err != nil {
+			c.markReplayFailed()
 			if logger.V(4).Enabled() {
 				evtData, _ := evt.MarshalJSON()
 				logger.Error(err, "failed to handle spec event", "event", string(evtData))
@@ -206,6 +259,31 @@ func (c *CloudEventAgentClient[T]) receive(ctx context.Context, evt cloudevents.
 			}
 		}
 	}
+}
+
+func (c *CloudEventAgentClient[T]) markReplayFailed() {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+	if c.pendingResyncID != "" {
+		c.replayFailed = true
+	}
+}
+
+func (c *CloudEventAgentClient[T]) completeResync(requestID string) {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+	if requestID == "" || requestID != c.pendingResyncID {
+		return
+	}
+	if !c.replayFailed && c.reconcileStore != nil {
+		c.reconcileStore.SetReconciled(true)
+	}
+	c.pendingResyncID = ""
+}
+
+// HasReconciled reports whether the agent's latest full resync was applied successfully.
+func (c *CloudEventAgentClient[T]) HasReconciled() bool {
+	return c.reconcileStore != nil && c.reconcileStore.HasReconciled()
 }
 
 // Upon receiving the status resync event, the agent responds by sending resource status events to the broker as

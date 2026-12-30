@@ -43,6 +43,9 @@ const (
 	// ResyncResponseAction represents the cloud event is for the resync response.
 	ResyncResponseAction EventAction = "resync_response"
 
+	// ResyncCompleteAction marks the end of a successfully delivered spec resync.
+	ResyncCompleteAction EventAction = "resync_complete"
+
 	// CreateRequestAction represents the cloud event is for resource create.
 	CreateRequestAction EventAction = "create_request"
 
@@ -81,6 +84,9 @@ const (
 
 	// ExtensionWorkMeta is an extension attribute for work meta data.
 	ExtensionWorkMeta = "metadata"
+
+	// ExtensionResyncRequestID correlates a resync completion marker with its request.
+	ExtensionResyncRequestID = "resyncrequestid"
 )
 
 const (

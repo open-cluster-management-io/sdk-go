@@ -44,7 +44,7 @@ func (m *mockCloudEventService) Publish(ctx context.Context, req *pbv1.PublishRe
 }
 
 func (m *mockCloudEventService) Subscribe(req *pbv1.SubscriptionRequest, stream pbv1.CloudEventService_SubscribeServer) error {
-	if err := stream.SendHeader(metadata.Pairs(constants.GRPCSubscriptionIDKey, "sub-test-id")); err != nil {
+	if err := stream.SendHeader(metadata.Pairs(constants.GRPCSubscriptionIDKey, "sub-test-id", constants.GRPCResyncCompleteKey, "true")); err != nil {
 		return err
 	}
 
@@ -415,6 +415,16 @@ func TestGrpcTransport_Subscribe_Success(t *testing.T) {
 
 	if transport.subClient == nil {
 		t.Error("subClient was not set")
+	}
+	if !transport.ResyncCompleteSupported() {
+		t.Error("expected resync completion capability to be detected")
+	}
+}
+
+func TestGrpcTransport_ResyncCompleteCapabilityUnknownByDefault(t *testing.T) {
+	transport := &grpcTransport{}
+	if transport.ResyncCompleteSupported() {
+		t.Fatal("capability should be unknown until advertised in the stream header")
 	}
 }
 

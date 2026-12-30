@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 
@@ -112,7 +113,8 @@ type AgentInformerWatcherStore struct {
 	// mu makes the "check the cached UID, then delete" sequence in Delete atomic with the
 	// "find, then add" sequence in HandleReceivedResource, so a late cleanup of an old work
 	// cannot remove a same-name successor that was added in between.
-	mu sync.Mutex
+	mu         sync.Mutex
+	reconciled atomic.Bool
 }
 
 type versioner struct {
@@ -158,6 +160,12 @@ func NewAgentInformerWatcherStore() *AgentInformerWatcherStore {
 		versions: newVersioner(),
 	}
 }
+
+// HasReconciled reports whether the latest full resync completed cleanly.
+func (s *AgentInformerWatcherStore) HasReconciled() bool { return s.reconciled.Load() }
+
+// SetReconciled records whether the latest full resync completed cleanly.
+func (s *AgentInformerWatcherStore) SetReconciled(reconciled bool) { s.reconciled.Store(reconciled) }
 
 func (s *AgentInformerWatcherStore) Add(resource runtime.Object) error {
 	accessor, err := meta.Accessor(resource)

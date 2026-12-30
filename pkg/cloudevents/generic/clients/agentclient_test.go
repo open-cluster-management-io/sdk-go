@@ -109,6 +109,45 @@ func TestAgentResync(t *testing.T) {
 	}
 }
 
+type reconciliationTestStore struct{ reconciled bool }
+
+func (s *reconciliationTestStore) HasReconciled() bool  { return s.reconciled }
+func (s *reconciliationTestStore) SetReconciled(v bool) { s.reconciled = v }
+
+func TestResyncCompletionCorrelationAndFailure(t *testing.T) {
+	tracker := &reconciliationTestStore{}
+	c := &CloudEventAgentClient[*generictesting.MockResource]{reconcileStore: tracker, pendingResyncID: "request-1"}
+	marker := types.NewEventBuilder("source", types.CloudEventsType{
+		CloudEventsDataType: generictesting.NewMockResourceCodec().EventDataType(),
+		SubResource:         types.SubResourceSpec,
+		Action:              types.ResyncCompleteAction,
+	}).NewEvent()
+	marker.SetExtension(types.ExtensionResyncRequestID, "request-other")
+	c.receive(context.Background(), marker)
+	require.False(t, c.HasReconciled(), "non-matching marker must be ignored")
+	require.Equal(t, "request-1", c.pendingResyncID)
+
+	c.markReplayFailed()
+	marker.SetExtension(types.ExtensionResyncRequestID, "request-1")
+	c.receive(context.Background(), marker)
+	require.False(t, c.HasReconciled(), "a failed replay must remain unreconciled")
+
+	c.pendingResyncID = "request-2"
+	c.replayFailed = false
+	marker.SetExtension(types.ExtensionResyncRequestID, "request-2")
+	c.receive(context.Background(), marker)
+	require.True(t, c.HasReconciled(), "matching clean marker should reconcile")
+}
+
+func TestResetReconcileClearsPendingRequest(t *testing.T) {
+	tracker := &reconciliationTestStore{reconciled: true}
+	c := &CloudEventAgentClient[*generictesting.MockResource]{reconcileStore: tracker, pendingResyncID: "request-1", replayFailed: true}
+	c.resetReconcile()
+	require.Empty(t, c.pendingResyncID)
+	require.False(t, c.replayFailed)
+	require.False(t, c.HasReconciled())
+}
+
 func TestAgentPublish(t *testing.T) {
 	cases := []struct {
 		name        string

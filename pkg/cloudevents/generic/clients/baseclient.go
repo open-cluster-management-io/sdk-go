@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,7 +67,9 @@ type baseClient struct {
 	// subscribed reflects whether the client is currently subscribed to the transport
 	// (i.e. the most recent transport.Subscribe call succeeded and the connection has not
 	// dropped since). It is exposed via IsSubscribed/IsReady.
-	subscribed atomic.Bool
+	subscribed          atomic.Bool
+	disconnectMu        sync.RWMutex
+	disconnectCallbacks []func()
 	// subscribeStarted guards against starting the subscription goroutines more than once
 	// per client; it is set exactly once and, unlike subscribed, is never reset to false.
 	subscribeStarted atomic.Bool
@@ -153,6 +156,11 @@ func (c *baseClient) connect(ctx context.Context) error {
 				// live; a fresh transport.Subscribe call is required after reconnection
 				// (triggered below via subscribeChan) before the client is ready again.
 				c.subscribed.Store(false)
+				c.disconnectMu.RLock()
+				for _, callback := range c.disconnectCallbacks {
+					callback()
+				}
+				c.disconnectMu.RUnlock()
 				if err := c.transport.Close(ctx); err != nil {
 					runtime.HandleErrorWithContext(ctx, err, "failed to close the cloudevents protocol")
 				}
@@ -163,6 +171,12 @@ func (c *baseClient) connect(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func (c *baseClient) addDisconnectCallback(callback func()) {
+	c.disconnectMu.Lock()
+	defer c.disconnectMu.Unlock()
+	c.disconnectCallbacks = append(c.disconnectCallbacks, callback)
 }
 
 func (c *baseClient) publish(ctx context.Context, evt cloudevents.Event) error {
@@ -200,7 +214,7 @@ func (c *baseClient) publish(ctx context.Context, evt cloudevents.Event) error {
 	return nil
 }
 
-func (c *baseClient) subscribe(ctx context.Context, receive receiveFn) {
+func (c *baseClient) subscribe(ctx context.Context, receive receiveFn, onResubscribe ...func()) {
 	logger := klog.FromContext(ctx)
 	// make sure there is only one subscription go routine starting for one client.
 	// Swap returns the old value, so if it was already true, we've already started subscribing.
@@ -220,6 +234,9 @@ func (c *baseClient) subscribe(ctx context.Context, receive receiveFn) {
 			case <-ctx.Done():
 				return
 			case <-c.subscribeChan:
+				for _, reset := range onResubscribe {
+					reset()
+				}
 				// Retry subscribe with backoff until success or context cancellation
 				for {
 					if err := c.transport.Subscribe(ctx); err != nil {
