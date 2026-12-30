@@ -33,8 +33,9 @@ type grpcTransport struct {
 	client    pbv1.CloudEventServiceClient
 	subClient pbv1.CloudEventService_SubscribeClient
 
-	subID      string
-	subscribed bool
+	subID                   string
+	subscribed              bool
+	resyncCompleteSupported bool
 
 	mu        sync.RWMutex
 	closeChan chan struct{}
@@ -120,6 +121,7 @@ func (t *grpcTransport) Subscribe(ctx context.Context) error {
 	}
 
 	values := header.Get(constants.GRPCSubscriptionIDKey)
+	t.resyncCompleteSupported = len(header.Get(constants.GRPCResyncCompleteKey)) == 1 && header.Get(constants.GRPCResyncCompleteKey)[0] == "true"
 	if len(values) != 1 {
 		// Header() succeeded but no subscription-id was sent (header is nil or empty).
 		// This typically means the server rejected the subscription before sending headers
@@ -150,6 +152,13 @@ func (t *grpcTransport) Subscribe(ctx context.Context) error {
 
 	logger.Info("subscribed to grpc server", "subID", t.subID, "subOption", subOption)
 	return nil
+}
+
+// ResyncCompleteSupported reports whether the hub advertised completion marker support.
+func (t *grpcTransport) ResyncCompleteSupported() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.resyncCompleteSupported
 }
 
 // Receive starts receiving events and invokes the provided handler for each event.
@@ -209,6 +218,7 @@ func (t *grpcTransport) Close(ctx context.Context) error {
 	}
 
 	t.subscribed = false
+	t.resyncCompleteSupported = false
 	return t.opts.Dialer.Close()
 }
 
@@ -245,7 +255,11 @@ func (t *grpcTransport) startEventsReceiver(ctx context.Context,
 		evt, err := binding.ToEvent(ctx, protocol.NewMessage(pbEvt))
 		if err != nil {
 			logger.Error(err, "invalid event")
-			continue
+			select {
+			case t.errorChan <- fmt.Errorf("decode event from subscribe stream: %w", err):
+			default:
+			}
+			return
 		}
 
 		handleFn(ctx, *evt)

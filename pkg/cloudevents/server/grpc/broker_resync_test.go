@@ -279,6 +279,12 @@ func TestBrokerResync_Work(t *testing.T) {
 	// Start receiving events
 	go func() {
 		if err := agentOptions.CloudEventsTransport.Receive(ctx, func(ctx context.Context, event cloudevents.Event) {
+			if event.Type() != "" {
+				parsed, err := cetypes.ParseCloudEventsType(event.Type())
+				if err == nil && parsed.Action == cetypes.ResyncCompleteAction {
+					return
+				}
+			}
 			mu.Lock()
 			resourceID := event.Extensions()[cetypes.ExtensionResourceID].(string)
 			receivedEvents[resourceID] = &event
@@ -412,6 +418,75 @@ func TestBrokerResync_Work(t *testing.T) {
 	})
 }
 
+func TestResyncCompleteMarkerHook(t *testing.T) {
+	dataType := workpayload.ManifestBundleEventDataType
+	for _, tc := range []struct {
+		name       string
+		ready      bool
+		wantMarker bool
+	}{
+		{name: "hook blocks marker", ready: false},
+		{name: "hook permits marker", ready: true, wantMarker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := NewGRPCBroker(&BrokerOptions{ResyncCompleteHook: func(context.Context) bool { return tc.ready }})
+			broker.services[dataType] = newTestResyncService()
+			var received []*cloudevents.Event
+			broker.subscribers["sub"] = &subscriber{clusterName: "cluster", dataType: dataType, handler: func(_ context.Context, _ string, evt *cloudevents.Event) error {
+				received = append(received, evt)
+				return nil
+			}}
+			request := cetypes.NewEventBuilder("agent", cetypes.CloudEventsType{CloudEventsDataType: dataType, SubResource: cetypes.SubResourceSpec, Action: cetypes.ResyncRequestAction}).WithClusterName("cluster").NewEvent()
+			if err := request.SetData(cloudevents.ApplicationJSON, map[string]any{"resourceVersions": []any{}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := broker.respondResyncSpecRequest(context.Background(), dataType, &request); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantMarker != (len(received) == 1) {
+				t.Fatalf("marker presence = %t, want %t (events=%d)", len(received) == 1, tc.wantMarker, len(received))
+			}
+			if tc.wantMarker {
+				id := fmt.Sprint(received[0].Extensions()[cetypes.ExtensionResyncRequestID])
+				if id != request.ID() {
+					t.Fatalf("marker correlation id = %q, want %q", id, request.ID())
+				}
+			}
+		})
+	}
+}
+
+func TestResyncCompleteMarkerRequiresSuccessfulEnqueue(t *testing.T) {
+	dataType := clustercodec.ManagedClusterEventDataType
+	service := newTestResyncService()
+	resource, err := createClusterEvent("cluster", "resource", 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.setResource(resource)
+	broker := NewGRPCBroker(NewBrokerOptions())
+	broker.services[dataType] = service
+	var received []*cloudevents.Event
+	broker.subscribers["sub"] = &subscriber{clusterName: "cluster", dataType: dataType, handler: func(_ context.Context, _ string, evt *cloudevents.Event) error {
+		received = append(received, evt)
+		return fmt.Errorf("queue unavailable")
+	}}
+	request := cetypes.NewEventBuilder("agent", cetypes.CloudEventsType{CloudEventsDataType: dataType, SubResource: cetypes.SubResourceSpec, Action: cetypes.ResyncRequestAction}).WithClusterName("cluster").NewEvent()
+	if err := request.SetData(cloudevents.ApplicationJSON, map[string]any{"resourceVersions": []any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.respondResyncSpecRequest(context.Background(), dataType, &request); err != nil {
+		t.Fatal(err)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected only the failed response enqueue, got %d events", len(received))
+	}
+	eventType, err := cetypes.ParseCloudEventsType(received[0].Type())
+	if err != nil || eventType.Action != cetypes.ResyncResponseAction {
+		t.Fatalf("unexpected event type %s", received[0].Type())
+	}
+}
+
 // Generic test function for resync that works for cluster, addon, lease, csr
 func testBrokerResync(
 	t *testing.T,
@@ -466,6 +541,9 @@ func testBrokerResync(
 
 	go func() {
 		if err := agentOptions.CloudEventsTransport.Receive(ctx, func(ctx context.Context, event cloudevents.Event) {
+			if parsed, err := cetypes.ParseCloudEventsType(event.Type()); err == nil && parsed.Action == cetypes.ResyncCompleteAction {
+				return
+			}
 			mu.Lock()
 			resourceID := event.Extensions()[cetypes.ExtensionResourceID].(string)
 			receivedEvents[resourceID] = &event

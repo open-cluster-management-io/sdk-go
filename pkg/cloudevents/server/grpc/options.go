@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 
 // BrokerOptions contains configuration options for the GRPCBroker.
 type BrokerOptions struct {
+	// ResyncCompleteHook allows callers to gate completion markers on hub cache sync.
+	ResyncCompleteHook func(context.Context) bool
 	// HeartbeatDisabled controls whether heartbeat mechanism is disabled.
 	// Default: false (heartbeat is enabled by default)
 	HeartbeatDisabled bool

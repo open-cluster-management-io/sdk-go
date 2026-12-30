@@ -27,6 +27,12 @@ type ResourceList[T generic.ResourceObject] struct {
 // StoreInitiated is a function that can be used to determine if a store has initiated.
 type StoreInitiated func() bool
 
+// ReconciliationStore tracks whether an agent's latest full resync completed cleanly.
+type ReconciliationStore interface {
+	HasReconciled() bool
+	SetReconciled(bool)
+}
+
 // ClientWatcherStore provides a watcher with a resource store.
 type ClientWatcherStore[T generic.ResourceObject] interface {
 	// GetWatcher returns a watcher to receive resource changes.

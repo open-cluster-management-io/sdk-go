@@ -52,6 +52,7 @@ type GRPCBroker struct {
 	heartbeatDisabled      bool
 	eventQueueSize         int
 	heartbeatQueueSize     int
+	resyncCompleteHook     func(context.Context) bool
 	mu                     sync.RWMutex
 }
 
@@ -64,6 +65,7 @@ func NewGRPCBroker(opts *BrokerOptions) *GRPCBroker {
 		heartbeatDisabled:      opts.HeartbeatDisabled,
 		eventQueueSize:         opts.EventQueueSize,
 		heartbeatQueueSize:     opts.HeartbeatQueueSize,
+		resyncCompleteHook:     opts.ResyncCompleteHook,
 		mu:                     sync.RWMutex{},
 	}
 	// zero (e.g. a struct literal without the queue sizes) keeps the previous fixed sizes
@@ -198,7 +200,7 @@ func (bkr *GRPCBroker) Subscribe(subReq *pbv1.SubscriptionRequest, subServer pbv
 	// Generate subscription ID and send header IMMEDIATELY, before any other operations
 	// This ensures the client receives the header as soon as possible after the stream is established
 	subID := uuid.NewString()
-	if err := subServer.SendHeader(metadata.Pairs(constants.GRPCSubscriptionIDKey, subID)); err != nil {
+	if err := subServer.SendHeader(metadata.Pairs(constants.GRPCSubscriptionIDKey, subID, constants.GRPCResyncCompleteKey, "true")); err != nil {
 		return fmt.Errorf("failed to send subscription header for subID %s: %w", subID, err)
 	}
 
@@ -235,7 +237,7 @@ func (bkr *GRPCBroker) Subscribe(subReq *pbv1.SubscriptionRequest, subServer pbv
 			// - The client closed the connection or canceled the stream.
 			// - The server closed the stream, potentially due to a shutdown.
 			// No error is returned here because the stream closure is expected.
-			return nil
+			return subCtx.Err()
 		}
 
 		return nil
@@ -347,6 +349,7 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 		SubResource:         types.SubResourceSpec,
 		Action:              types.ResyncResponseAction,
 	}
+	var enqueueErr error
 
 	for _, evt := range evts {
 		evt.SetType(respEventType.String())
@@ -358,6 +361,7 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 			err = bkr.HandleEvent(ctx, evt)
 			if err != nil {
 				evtLogger.Error(err, "failed to handle resync spec request")
+				enqueueErr = err
 			}
 			continue
 		}
@@ -365,6 +369,7 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 		resourceID, err := cloudeventstypes.ToString(evt.Extensions()[types.ExtensionResourceID])
 		if err != nil {
 			evtLogger.Error(err, "failed to get resourceid extension")
+			enqueueErr = err
 			continue
 		}
 
@@ -372,6 +377,7 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 		currentResourceVersion, err := utils.GetResourceVersionFromEvent(respEventType, *evt)
 		if err != nil {
 			evtLogger.V(4).Info("ignore the event since it has an invalid resourceVersion", "error", err)
+			enqueueErr = err
 			continue
 		}
 
@@ -382,6 +388,7 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 			err := bkr.HandleEvent(ctx, evt)
 			if err != nil {
 				evtLogger.Error(err, "failed to handle resync spec request")
+				enqueueErr = err
 			}
 		}
 	}
@@ -407,6 +414,22 @@ func (bkr *GRPCBroker) respondResyncSpecRequest(ctx context.Context, eventDataTy
 		err := bkr.HandleEvent(ctx, &evt)
 		if err != nil {
 			evtLogger.Error(err, "failed to handle resync spec request")
+			enqueueErr = err
+		}
+	}
+
+	if enqueueErr == nil && (bkr.resyncCompleteHook == nil || bkr.resyncCompleteHook(ctx)) {
+		markerType := types.CloudEventsType{
+			CloudEventsDataType: eventDataType,
+			SubResource:         types.SubResourceSpec,
+			Action:              types.ResyncCompleteAction,
+		}
+		marker := types.NewEventBuilder("source", markerType).
+			WithClusterName(clusterName).
+			NewEvent()
+		marker.SetExtension(types.ExtensionResyncRequestID, evt.ID())
+		if err := bkr.HandleEvent(ctx, &marker); err != nil {
+			return err
 		}
 	}
 
